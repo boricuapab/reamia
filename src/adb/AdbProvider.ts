@@ -1,13 +1,12 @@
-import { unknownTarget } from "../domain/targetIdentity.js";
 import { ADB_PROVIDER_IDENTITY } from "./AdbProviderIdentity.js";
 import { HOST_PLATFORM } from "../platform/HostPlatform.js";
 import {
   absoluteCallerPath,
   appendCallerPath,
 } from "../filesystem/callerPath.js";
-import type { AnalysisCapturedOutput } from "../domain/analysisErrorBase.js";
 import { adbInputFileError } from "./AdbFilesystemAdmission.js";
 import { analysisClientFailureForOperation } from "../providers/AnalysisClientFailure.js";
+import { ownedProcessPrerequisiteAvailability } from "../providers/ownedProcessAvailability.js";
 import { lstat, link, mkdtemp, mkdir, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
@@ -20,7 +19,6 @@ import {
 import { providerConfigurationRefusal } from "../domain/providerConfigurationRefusal.js";
 import { ADB_DEVICE_OBSERVATION_AUTHORITY } from "../domain/adb/adbDeviceAnalysis.js";
 import type {
-  AdbActivityStartPartialObservation,
   AdbAcquiredFilePartialObservation,
   AdbPackagePullPartialObservation,
   AdbRequest,
@@ -32,7 +30,6 @@ import {
   AnalysisCleanupLease,
   AnalysisCleanupLeaseGroup,
 } from "../resources/index.js";
-import { adbResultSchemas } from "../domain/adb/adbDeviceAnalysis.js";
 import {
   AnalysisArtifactChangedError,
   AnalysisCancelledError,
@@ -41,10 +38,10 @@ import {
   AnalysisProtocolError,
   AnalysisResourceConstraintError,
   AnalysisTimeoutError,
-  AnalysisUnsupportedTargetError,
   cancelledBy,
   OwnerCancellation,
   isAborted,
+  unsupportedTarget,
 } from "../domain/analysisErrorCore.js";
 import { AnalysisError } from "../domain/analysisErrorBase.js";
 import {
@@ -59,7 +56,6 @@ import type { JsonValue } from "../domain/jsonValue.js";
 import { jsonObjectSchema } from "../domain/jsonValue.js";
 import { stableFileHashCause } from "../filesystem/StableFileHash.js";
 import { RegularFileCancelled } from "../filesystem/OwnedRegularFile.js";
-import { createEvidence } from "../domain/evidence.js";
 import { createAnalysisExecutionEvidence } from "../domain/analysisObservation.js";
 import {
   PrivateRuntimeRoot,
@@ -71,8 +67,6 @@ import {
   runtimeControlCapabilityError,
 } from "../domain/runtimeControlUnavailableError.js";
 import {
-  adbExitedRunOf,
-  adbExitFailure,
   adbArguments,
   runAdb,
   runAdbCapture,
@@ -98,12 +92,16 @@ import {
   snapshotAdbInput,
 } from "./AdbInputSnapshot.js";
 import {
-  parseAmStartOutput,
   parseBugreportCopiedPath,
   parsePackageChangeOutput,
-  parseResolveActivityOutput,
   parseSha256sumOutput,
 } from "./AdbShellOutput.js";
+import {
+  startAdbActivityOperation,
+  startAdbAppOperation,
+  stopAdbAppOperation,
+  uninstallAdbPackageOperation,
+} from "./AdbAppOperations.js";
 import {
   clientIdentityResult,
   type AdbClientResult,
@@ -151,7 +149,6 @@ import { errorMessage } from "../kernel/errorMessage.js";
 import { sha256Hex } from "../kernel/sha256Hex.js";
 
 const SHELL_TIMEOUT_MS = 30_000;
-const PACKAGE_LIST_TIMEOUT_MS = 60_000;
 const PM_PATH_TIMEOUT_MS = 30_000;
 const PM_PATH_MAX_OUTPUT_BYTES = 64 * 1024;
 const PULL_TIMEOUT_MS = 600_000;
@@ -283,6 +280,8 @@ export class AdbProvider {
     } catch (cause) {
       if (cause instanceof AdbConfigurationFailure)
         return adbConfigurationAvailability(cause);
+      const prerequisite = ownedProcessPrerequisiteAvailability(cause);
+      if (prerequisite !== undefined) return prerequisite;
       throw cause;
     } finally {
       release();
@@ -842,7 +841,7 @@ export class AdbProvider {
           signal,
         );
       case "uninstall_adb_package":
-        return this.uninstallPackage(
+        return uninstallAdbPackageOperation(
           operation,
           selection,
           client,
@@ -851,7 +850,7 @@ export class AdbProvider {
           signal,
         );
       case "start_adb_app":
-        return this.startApp(
+        return startAdbAppOperation(
           operation,
           selection,
           client,
@@ -860,7 +859,7 @@ export class AdbProvider {
           signal,
         );
       case "start_adb_activity":
-        return this.startActivity(
+        return startAdbActivityOperation(
           operation,
           selection,
           client,
@@ -869,7 +868,7 @@ export class AdbProvider {
           signal,
         );
       case "stop_adb_app":
-        return this.stopApp(
+        return stopAdbAppOperation(
           operation,
           selection,
           client,
@@ -935,9 +934,10 @@ export class AdbProvider {
     }
     if (parsed.paths.length === 0 && parsed.unparsedLines.total === 0)
       return err(
-        new AnalysisUnsupportedTargetError(
+        unsupportedTarget(
           operation,
           serial,
+          "android-package",
           `Package Manager reported no APK paths for ${packageName}; it may not be installed for user 0`,
         ),
       );
@@ -968,6 +968,57 @@ export class AdbProvider {
         );
       destinationNames.add(entry.file_name);
     }
+    // `adb pull` copies a directory tree without a byte limit; pull only
+    // device paths established as non-directories.
+    for (const entry of parsed.paths) {
+      const probe = await probeAdbPathDirectory(
+        operation,
+        serial,
+        entry.device_path,
+        selection,
+        { timeoutMs: SETTINGS_TIMEOUT_MS, maxOutputBytes: 1024 },
+        signal,
+      );
+      if (!probe.ok) {
+        // Keep the completed pm path answer and the path being checked.
+        probe.error.retainPartialObservation({
+          provider_id: "adb",
+          operation,
+          result: {
+            client,
+            serial,
+            package_name: packageName,
+            output_directory: input.output_directory,
+            artifacts: [],
+            failures: [
+              {
+                device_path: entry.device_path,
+                stage: "resolve_paths",
+                message: `Checking whether this pm path entry is a directory failed: ${probe.error.message}. No APK was pulled.`,
+              },
+            ],
+            device_paths: parsed.paths.map(({ device_path }) => device_path),
+            coverage: "partial",
+          },
+        } satisfies
+          | AdbAcquiredFilePartialObservation
+          | AdbPackagePullPartialObservation);
+        return probe;
+      }
+      if (probe.value.matches)
+        return err(
+          new AnalysisOutputError(operation, "directory_device_path", {
+            capturedOutput,
+            userMessage: `pm path for ${packageName} reported a directory, not an APK file: ${displayDevicePath(entry.device_path)}. No APK was pulled.`,
+            remediationAction:
+              "Review details.captured_output for the pm path response. REA pulls only APK files; inspect the directory with list_adb_directory and pull a selected file with pull_adb_file.",
+            diagnostics: {
+              package_name: packageName,
+              device_path: entry.device_path,
+            },
+          }),
+        );
+    }
     const directory = await prepareOutputDirectory(
       operation,
       input.output_directory,
@@ -976,16 +1027,42 @@ export class AdbProvider {
     const packageDirectory = appendCallerPath(directory.value, packageName);
     let packageDirectoryCreated = false;
     let packageDirectoryIdentity: OutputDirectoryIdentity | undefined;
-    try {
-      if (
-        await lstat(packageDirectory).then(
-          () => true,
-          () => false,
-        )
+    const packageCleanupOwner = (
+      primary: AnalysisError,
+    ): Omit<PendingOutputDirectoryCleanup, "lease"> => ({
+      operation,
+      path: packageDirectory,
+      primary,
+      remove: () =>
+        removeOwnedOutputDirectory(packageDirectory, packageDirectoryIdentity),
+    });
+    // The caller's output_directory already holds this package: refuse the
+    // selection before creating anything, as for an existing output file.
+    if (
+      await lstat(packageDirectory).then(
+        () => true,
+        () => false,
       )
-        throw new Error(
-          `The package output directory already exists: ${packageDirectory}`,
-        );
+    )
+      return err(
+        new AnalysisInputError(
+          operation,
+          {
+            userMessage: `The package output directory already exists: ${packageDirectory}`,
+            remediationAction:
+              "Choose an output_directory that does not already contain this package, or remove that directory if it is yours, then retry. REA does not overwrite local files.",
+            conformsToInputContract: true,
+          },
+          [
+            {
+              path: ["output_directory"],
+              reason: "invalid_value",
+              message: `The package output directory already exists: ${packageDirectory}`,
+            },
+          ],
+        ),
+      );
+    try {
       await mkdir(packageDirectory);
       packageDirectoryCreated = true;
       const created = await lstat(packageDirectory);
@@ -1003,16 +1080,7 @@ export class AdbProvider {
         cause,
       });
       if (!packageDirectoryCreated) return err(primary);
-      const owner = {
-        operation,
-        path: packageDirectory,
-        primary,
-        remove: () =>
-          removeOwnedOutputDirectory(
-            packageDirectory,
-            packageDirectoryIdentity,
-          ),
-      };
+      const owner = packageCleanupOwner(primary);
       const cleanup = new ProviderCleanupError(
         ADB_PROVIDER_IDENTITY.id,
         [packageDirectory],
@@ -1026,16 +1094,7 @@ export class AdbProvider {
     const failOwnedPackage = async (
       primary: AnalysisError,
     ): Promise<Result<AnalysisExecution, AnalysisError>> => {
-      const owner = {
-        operation,
-        path: packageDirectory,
-        primary,
-        remove: () =>
-          removeOwnedOutputDirectory(
-            packageDirectory,
-            packageDirectoryIdentity,
-          ),
-      };
+      const owner = packageCleanupOwner(primary);
       try {
         await owner.remove();
       } catch (cause: unknown) {
@@ -1107,7 +1166,9 @@ export class AdbProvider {
           ],
           coverage: "partial",
         },
-      });
+      } satisfies
+        | AdbAcquiredFilePartialObservation
+        | AdbPackagePullPartialObservation);
       return err(error);
     };
     for (const entry of parsed.paths) {
@@ -1145,7 +1206,9 @@ export class AdbProvider {
               ],
               coverage: "partial",
             },
-          });
+          } satisfies
+            | AdbAcquiredFilePartialObservation
+            | AdbPackagePullPartialObservation);
           return err(pulled.error);
         }
         if (pulled.error instanceof AnalysisCancelledError)
@@ -1269,7 +1332,9 @@ export class AdbProvider {
           failures: observedFailures(),
           coverage: "partial",
         },
-      });
+      } satisfies
+        | AdbAcquiredFilePartialObservation
+        | AdbPackagePullPartialObservation);
       return failOwnedPackage(primary);
     }
     return ok(
@@ -1325,6 +1390,39 @@ export class AdbProvider {
     const localPath = appendCallerPath(directory.value, derived.fileName);
     const existing = await refuseExistingTarget(operation, localPath);
     if (existing !== undefined) return err(existing);
+    // `adb pull` copies a directory tree without a byte limit; refuse one.
+    const directoryProbe = await probeAdbPathDirectory(
+      operation,
+      input.serial,
+      input.device_path,
+      selection,
+      { timeoutMs: SETTINGS_TIMEOUT_MS, maxOutputBytes: 1024 },
+      signal,
+    );
+    if (!directoryProbe.ok) return directoryProbe;
+    if (directoryProbe.value.matches)
+      return err(
+        new AnalysisInputError(
+          operation,
+          {
+            userMessage: `The device path is a directory: ${displayDevicePath(input.device_path)}. pull_adb_file copies one file.`,
+            remediationAction:
+              "List the directory with list_adb_directory, then pull a selected file with pull_adb_file.",
+            conformsToInputContract: true,
+            related: {
+              parameters: ["device_path"],
+              operations: ["list_adb_directory"],
+            },
+          },
+          [
+            {
+              path: ["device_path"],
+              reason: "invalid_value",
+              message: `The device path is a directory, not a file: ${displayDevicePath(input.device_path)}`,
+            },
+          ],
+        ),
+      );
     const pulled = await runAdb(
       operation,
       {
@@ -1354,7 +1452,9 @@ export class AdbProvider {
             digest_status: "unknown",
             transfer_status: "unconfirmed",
           },
-        });
+        } satisfies
+          | AdbAcquiredFilePartialObservation
+          | AdbPackagePullPartialObservation);
       return pulled;
     }
     try {
@@ -1474,9 +1574,22 @@ export class AdbProvider {
         const deviceExists = existsProbe.value.matches;
         if (deviceExists && !input.overwrite)
           return err(
-            new AnalysisOutputError(
+            new AnalysisInputError(
               operation,
-              `The device path already exists and overwrite was not requested: ${devicePath}`,
+              {
+                userMessage: `The device path already exists and overwrite was not requested: ${devicePath}`,
+                remediationAction:
+                  "Pass overwrite: true to replace the device file, or choose another device_path.",
+                conformsToInputContract: true,
+                related: { parameters: ["overwrite", "device_path"] },
+              },
+              [
+                {
+                  path: ["device_path"],
+                  reason: "invalid_value",
+                  message: `The device path already exists and overwrite was not requested: ${devicePath}`,
+                },
+              ],
             ),
           );
         const pushed = await runAdb(
@@ -1578,21 +1691,7 @@ export class AdbProvider {
           });
           if (verificationFailed)
             deviceDigest.error.retainPartialObservation(
-              createEvidence(
-                completed.subject ?? unknownTarget("not-observed"),
-                completed.provider,
-                {
-                  operation,
-                  parameters: input,
-                  result: completed.result,
-                  rawResult: completed.rawResult,
-                  limitations: completed.limitations,
-                  locations: completed.locations,
-                  confidence: "observed",
-                  authority:
-                    completed.authority ?? ADB_DEVICE_OBSERVATION_AUTHORITY,
-                },
-              ),
+              createObservationEvidence(operation, input, completed),
             );
           return verificationFailed ? err(deviceDigest.error) : ok(completed);
         }
@@ -1624,20 +1723,10 @@ export class AdbProvider {
               devicePath,
               `The device-reported digest does not match the staged local file: ${localPath}`,
               {
-                partialObservation: createEvidence(
-                  completed.subject ?? unknownTarget("not-observed"),
-                  completed.provider,
-                  {
-                    operation,
-                    parameters: input,
-                    result: completed.result,
-                    rawResult: completed.rawResult,
-                    limitations: completed.limitations,
-                    locations: completed.locations,
-                    confidence: "observed",
-                    authority:
-                      completed.authority ?? ADB_DEVICE_OBSERVATION_AUTHORITY,
-                  },
+                partialObservation: createObservationEvidence(
+                  operation,
+                  input,
+                  completed,
                 ),
               },
             ),
@@ -1719,9 +1808,10 @@ export class AdbProvider {
           );
         if (verdict.status === "failure")
           return err(
-            new AnalysisUnsupportedTargetError(
+            unsupportedTarget(
               operation,
               input.serial,
+              "android-package",
               verdict.reason,
             ),
           );
@@ -1746,324 +1836,6 @@ export class AdbProvider {
           ),
         );
       },
-    );
-  }
-
-  private async uninstallPackage(
-    operation: "uninstall_adb_package",
-    selection: AdbCommandHost,
-    client: AdbClientResult,
-    provider: AdbProviderIdentity,
-    input: { readonly serial: string; readonly package: string },
-    signal: AbortSignal | undefined,
-  ): Promise<Result<AnalysisExecution, AnalysisError>> {
-    const uninstalled = await runAdb(
-      operation,
-      { device: input.serial },
-      selection,
-      adbArguments(input.serial, [
-        "shell",
-        "pm",
-        "uninstall",
-        "--user",
-        "0",
-        input.package,
-      ]),
-      {
-        timeoutMs: PACKAGE_LIST_TIMEOUT_MS,
-        maxOutputBytes: PULL_MAX_OUTPUT_BYTES,
-      },
-      signal,
-    );
-    if (!uninstalled.ok)
-      return (
-        packageChangeRefusal(operation, input.serial, uninstalled.error) ??
-        uninstalled
-      );
-    const verdict = parsePackageChangeOutput(uninstalled.value.stdout);
-    if (verdict.status === "unknown")
-      return err(
-        new AnalysisOutputError(operation, "ADB returned no removal verdict", {
-          capturedOutput: {
-            stdout: uninstalled.value.stdout,
-            stderr: uninstalled.value.stderr,
-            truncated: false,
-          },
-        }),
-      );
-    if (verdict.status === "failure")
-      return err(
-        new AnalysisUnsupportedTargetError(
-          operation,
-          input.serial,
-          verdict.reason,
-        ),
-      );
-    return ok(
-      createAnalysisExecution(
-        {
-          client,
-          serial: input.serial,
-          package_name: input.package,
-        },
-        provider,
-        {
-          limitations: [
-            "Uninstall explicitly requests user 0 without data retention (-k); device enforcement is not independently verified",
-          ],
-        },
-      ),
-    );
-  }
-
-  private async startApp(
-    operation: "start_adb_app",
-    selection: AdbCommandHost,
-    client: AdbClientResult,
-    provider: AdbProviderIdentity,
-    input: { readonly serial: string; readonly package: string },
-    signal: AbortSignal | undefined,
-  ): Promise<Result<AnalysisExecution, AnalysisError>> {
-    const resolved = await runAdb(
-      operation,
-      { device: input.serial },
-      selection,
-      adbArguments(input.serial, [
-        "shell",
-        "cmd",
-        "package",
-        "resolve-activity",
-        "--brief",
-        "-c",
-        "android.intent.category.LAUNCHER",
-        input.package,
-      ]),
-      {
-        timeoutMs: SHELL_TIMEOUT_MS,
-        maxOutputBytes: PM_PATH_MAX_OUTPUT_BYTES,
-        volatileOutput: true,
-      },
-      signal,
-    );
-    if (!resolved.ok) return resolved;
-    const component = parseResolveActivityOutput(resolved.value.stdout);
-    if (component === null)
-      return err(
-        new AnalysisUnsupportedTargetError(
-          operation,
-          input.serial,
-          `No launcher activity is declared for ${input.package}`,
-        ),
-      );
-    return this.runAmStart(
-      operation,
-      selection,
-      client,
-      provider,
-      input.serial,
-      ["-n", component],
-      {
-        client,
-        serial: input.serial,
-        package_name: input.package,
-        component,
-      },
-      signal,
-    );
-  }
-
-  private async startActivity(
-    operation: "start_adb_activity",
-    selection: AdbCommandHost,
-    client: AdbClientResult,
-    provider: AdbProviderIdentity,
-    input: {
-      readonly serial: string;
-      readonly action: string;
-      readonly data_uri?: string | undefined;
-      readonly component?: string | undefined;
-      readonly extras: readonly {
-        readonly key: string;
-        readonly type: "string" | "boolean" | "int" | "long" | "float";
-        readonly value: string;
-      }[];
-    },
-    signal: AbortSignal | undefined,
-  ): Promise<Result<AnalysisExecution, AnalysisError>> {
-    const extraFlags: Record<
-      "string" | "boolean" | "int" | "long" | "float",
-      string
-    > = {
-      string: "--es",
-      boolean: "--ez",
-      int: "--ei",
-      long: "--el",
-      float: "--ef",
-    };
-    const arguments_ = [
-      "-a",
-      input.action,
-      ...(input.data_uri === undefined ? [] : ["-d", input.data_uri]),
-      ...(input.component === undefined ? [] : ["-n", input.component]),
-      ...input.extras.flatMap((extra) => [
-        extraFlags[extra.type],
-        extra.key,
-        // Android decodes --ei with Integer.decode, whose leading zero is octal.
-        // Encode decimal intent at this boundary; Evidence retains caller text.
-        extra.type === "int"
-          ? extra.value.replace(/^(-?)0+(?=\d)/u, "$1")
-          : extra.value,
-      ]),
-    ];
-    return this.runAmStart(
-      operation,
-      selection,
-      client,
-      provider,
-      input.serial,
-      arguments_,
-      {
-        client,
-        serial: input.serial,
-        action: input.action,
-        data_uri: input.data_uri ?? null,
-        component: input.component ?? null,
-        extras: input.extras.map((extra) => ({ ...extra })),
-      },
-      signal,
-    );
-  }
-
-  private async runAmStart(
-    operation: "start_adb_app" | "start_adb_activity",
-    selection: AdbCommandHost,
-    client: AdbClientResult,
-    provider: AdbProviderIdentity,
-    serial: string,
-    arguments_: readonly string[],
-    resultFields: Record<string, unknown>,
-    signal: AbortSignal | undefined,
-  ): Promise<Result<AnalysisExecution, AnalysisError>> {
-    const buildActivityObservation = (
-      verdict: ReturnType<typeof parseAmStartOutput>,
-    ): {
-      readonly result: Record<string, unknown>;
-      readonly partialObservation: AdbActivityStartPartialObservation;
-    } => {
-      const result = {
-        ...resultFields,
-        started_activity: verdict.startedActivity,
-        reported_activity: verdict.activity,
-        reported_status: verdict.reportedStatus,
-      };
-      return {
-        result,
-        partialObservation:
-          operation === "start_adb_app"
-            ? {
-                provider_id: "adb",
-                operation,
-                result: adbResultSchemas.start_adb_app.parse(result),
-              }
-            : {
-                provider_id: "adb",
-                operation,
-                result: adbResultSchemas.start_adb_activity.parse(result),
-              },
-      };
-    };
-    const started = await runAdb(
-      operation,
-      { device: serial },
-      selection,
-      adbArguments(serial, ["shell", "am", "start", "-W", ...arguments_]),
-      { timeoutMs: SHELL_TIMEOUT_MS, maxOutputBytes: PM_PATH_MAX_OUTPUT_BYTES },
-      signal,
-      (run) => {
-        if (run.exitCode === 0) return undefined;
-        const failure = adbExitFailure(operation, { device: serial }, run);
-        // AOSP ActivityManagerShellCommand returns 1 for class-not-found and
-        // emits its refusal report on stdout. Other exits remain command errors.
-        if (adbExitedRunOf(failure) === undefined || run.exitCode !== 1)
-          return failure;
-        // Stderr carries adb transport diagnostics, not the Activity Manager
-        // report, so it cannot establish a target refusal on this path.
-        const verdict = parseAmStartOutput(run.capturedOutput.stdout);
-        if (verdict.status !== "refused" || verdict.startedActivity === null)
-          return failure;
-        const { partialObservation } = buildActivityObservation(verdict);
-        return new AnalysisUnsupportedTargetError(
-          operation,
-          serial,
-          verdict.reason ?? "am start refused the intent",
-          { capturedOutput: run.capturedOutput, partialObservation },
-        );
-      },
-    );
-    if (!started.ok) return started;
-    const stdout = started.value.stdout;
-    const stderr = started.value.stderr;
-    const capturedOutput: AnalysisCapturedOutput = {
-      stdout,
-      stderr,
-      truncated: false,
-    };
-    const verdict = parseAmStartOutput(stdout, stderr);
-    const { result, partialObservation } = buildActivityObservation(verdict);
-    if (verdict.status === "refused") {
-      return err(
-        new AnalysisUnsupportedTargetError(
-          operation,
-          serial,
-          verdict.reason ?? "am start refused the intent",
-          { capturedOutput, partialObservation },
-        ),
-      );
-    }
-    return ok(
-      createAnalysisExecution(result, provider, {
-        rawResult: {
-          stdout,
-          stderr,
-        },
-        limitations: [
-          "Starting an activity changes device state; am start -W waits for launch completion but no lifecycle observation is captured",
-        ],
-      }) as AnalysisExecution,
-    );
-  }
-
-  private async stopApp(
-    operation: "stop_adb_app",
-    selection: AdbCommandHost,
-    client: AdbClientResult,
-    provider: AdbProviderIdentity,
-    input: { readonly serial: string; readonly package: string },
-    signal: AbortSignal | undefined,
-  ): Promise<Result<AnalysisExecution, AnalysisError>> {
-    const stopped = await runAdb(
-      operation,
-      { device: input.serial },
-      selection,
-      adbArguments(input.serial, ["shell", "am", "force-stop", input.package]),
-      { timeoutMs: SHELL_TIMEOUT_MS, maxOutputBytes: PM_PATH_MAX_OUTPUT_BYTES },
-      signal,
-    );
-    if (!stopped.ok) return stopped;
-    return ok(
-      createAnalysisExecution(
-        {
-          client,
-          serial: input.serial,
-          package_name: input.package,
-        },
-        provider,
-        {
-          limitations: [
-            "Force-stop succeeds even for packages with no running process; it reports completion, not prior state",
-          ],
-        },
-      ),
     );
   }
 

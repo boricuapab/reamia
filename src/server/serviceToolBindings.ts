@@ -1,9 +1,10 @@
-import type { UefiAnalysisService } from "../application/ProviderOperationServices.js";
-import type { MavenGradleMetadataService } from "../application/java/MavenGradleMetadataService.js";
-
-import type { NugetNupkgService } from "../application/nuget/NugetNupkgService.js";
-import type { DwarfUnitsService } from "../application/binaryDiagnostics/DwarfUnitsService.js";
-import type { ElfDependenciesService } from "../application/binaryDiagnostics/ElfDependenciesService.js";
+import type {
+  UefiAnalysisService,
+  ApktoolResourceAnalysisService,
+  FlutterBuildAnalysisService,
+  JebAnalysisService,
+  PcapAnalysisService,
+} from "../application/ProviderOperationServices.js";
 import type { AdbDeviceAnalysisService } from "../application/adb/AdbDeviceAnalysisService.js";
 import type { AnalysisSettings } from "../application/AnalysisSettings.js";
 import type { ElectronFuseService } from "../application/electron/ElectronFuseService.js";
@@ -13,61 +14,25 @@ import type { AndroidAnalysisService } from "../application/android/AndroidAnaly
 import {
   androidJniInspectionInputSchema,
   androidPackageInspectionInputSchema,
+  androidReferencesInspectionInputSchema,
   androidSymbolInspectionInputSchemas,
 } from "../domain/android/androidAnalysis.js";
 import { dartAotInspectionInputSchema } from "../domain/flutter/flutterBuildAnalysis.js";
+import { decodeAndroidResourcesRequestSchema } from "../contracts/apktool/apktoolToolContracts.js";
 import {
   executeRetainedSummaryOperation,
   inspectAnalysisView,
   summarizeRetainedAnalysis,
-  type AnalysisViewRetention,
 } from "../application/analysisView/AnalysisViewService.js";
+import type { AnalysisViewRetention } from "../application/analysisView/AnalysisViewRetention.js";
 import { z } from "zod";
 import { analysisViewSourceSchema } from "../domain/analysisView/analysisViewRequest.js";
-import type { ApkSignatureService } from "../application/apkSignature/ApkSignatureService.js";
-import type { ApktoolResourceAnalysisService } from "../application/ProviderOperationServices.js";
-import type { DesktopApplicationService } from "../application/artifacts/DesktopApplicationService.js";
-import type { AppleIpsService } from "../application/binaryDiagnostics/AppleIpsService.js";
-import type { BinaryHardeningService } from "../application/binaryDiagnostics/BinaryHardeningService.js";
-import type { ByteEntropyService } from "../application/binaryDiagnostics/ByteEntropyService.js";
-import type { DevicetreeService } from "../application/binaryDiagnostics/DevicetreeService.js";
-import type { ElfDebugLinkService } from "../application/binaryDiagnostics/ElfDebugLinkService.js";
-import type { ElfNotesService } from "../application/binaryDiagnostics/ElfNotesService.js";
-import type { ElfUnwindRangesService } from "../application/binaryDiagnostics/ElfUnwindRangesService.js";
-import type { KernelBuildConfigService } from "../application/binaryDiagnostics/KernelBuildConfigService.js";
-import type { KernelModuleService } from "../application/binaryDiagnostics/KernelModuleService.js";
-import type { NativeExportsService } from "../application/binaryDiagnostics/NativeExportsService.js";
-import type { NativeInitializersService } from "../application/binaryDiagnostics/NativeInitializersService.js";
-import type { PeCertificatesService } from "../application/binaryDiagnostics/PeCertificatesService.js";
-import type { PeImportsService } from "../application/binaryDiagnostics/PeImportsService.js";
-import type { PeLoadConfigService } from "../application/binaryDiagnostics/PeLoadConfigService.js";
-import type { PeResourcesService } from "../application/binaryDiagnostics/PeResourcesService.js";
-import type { RecordedCrashService } from "../application/binaryDiagnostics/RecordedCrashService.js";
-import type { WindowsShortcutService } from "../application/binaryDiagnostics/WindowsShortcutService.js";
 import type { PacketCaptureService } from "../application/captures/PacketCaptureService.js";
-import type { BeamService } from "../application/erlang/BeamService.js";
-import type { EvmInterfaceService } from "../application/evm/EvmInterfaceService.js";
 import type { FirmwareAnalysisService } from "../application/firmware/FirmwareAnalysisService.js";
-import type { FlutterBuildAnalysisService } from "../application/ProviderOperationServices.js";
-import type { GoBinaryService } from "../application/go/GoBinaryService.js";
-import type { GpuCodeObjectsService } from "../application/gpu/GpuCodeObjectsService.js";
-import type { Il2cppMetadataService } from "../application/il2cpp/Il2cppMetadataService.js";
-import {
-  retainAnalysisResultSources,
-  recordEvidenceSources,
-} from "../application/investigation/recordEvidenceSources.js";
+import { recordEvidenceSources } from "../application/investigation/recordEvidenceSources.js";
 import type { JavaScriptRecoveryService } from "../application/javascript/JavaScriptRecoveryService.js";
-import type { JebAnalysisService } from "../application/ProviderOperationServices.js";
-import type { ModelArtifactService } from "../application/model/ModelArtifactService.js";
-import type { PcapAnalysisService } from "../application/ProviderOperationServices.js";
-import type { PythonPycService } from "../application/python/PythonPycService.js";
-import type { ReleaseExposureService } from "../application/releaseExposure/ReleaseExposureService.js";
-import type { RustBinaryService } from "../application/rust/RustBinaryService.js";
 import type { SignalRecordingService } from "../application/signals/SignalRecordingService.js";
-import type { SqliteDatabaseService } from "../application/sqlite/SqliteDatabaseService.js";
-import type { V8CodeCacheService } from "../application/v8CodeCache/V8CodeCacheService.js";
-import type { WasmArtifactService } from "../application/wasm/WasmArtifactService.js";
-import { compareWasmInterfaces } from "../application/wasm/WasmInterfaceComparisonService.js";
+import { OFFLINE_INSPECTION_TOOL_BINDINGS } from "./offlineInspectionToolBindings.js";
 import type { BinarySessionPort } from "../application/binary/BinarySessionPort.js";
 import type { WorkflowSession } from "../application/SessionWorkflowEvidence.js";
 import type { WebModuleTraceService } from "../application/WebModuleTraceService.js";
@@ -75,7 +40,7 @@ import type { AnalysisError } from "../domain/analysisErrorBase.js";
 import type { WebSourceLocationService } from "../application/WebSourceLocationService.js";
 import { toolContract } from "../contracts/toolContracts.js";
 import { redactExplicitFailure } from "../domain/explicitSensitiveFailure.js";
-import { analysisInputErrorFromIssues } from "../domain/inputIssueProjection.js";
+import { parseAnalysisInput } from "../application/AnalysisInput.js";
 import { err, ok, type Result } from "../domain/result.js";
 import { ownedJsonValueSchema, type JsonValue } from "../domain/jsonValue.js";
 import {
@@ -130,9 +95,9 @@ import { matchNativeFunctions } from "../application/native/NativeFunctionMatchi
 import type { NativeMatchingAllowance } from "../config/nativeMatchingAllowance.js";
 import type { ConfigurationError } from "../domain/configurationErrors.js";
 import type { WebRuntimeService } from "../application/WebRuntimeService.js";
-import { exportWebScriptsValidated } from "../application/WebScriptExportService.js";
+import { exportWebScripts } from "../application/WebScriptExportService.js";
 import type { ArtifactResourceScope } from "../resources/index.js";
-import { DetailedFailure, ReducibleValue } from "./contractToolHandler.js";
+import { DeclaredValue, DetailedFailure } from "./contractToolHandler.js";
 import type { DesktopBuildToolComputers } from "./desktopBuildDelivery.js";
 import { bindDesktopBuildTools } from "./desktopBuildToolBindings.js";
 import {
@@ -173,6 +138,7 @@ import {
   readSessionStatus,
   type SessionStatusToolOptions,
 } from "./sessionStatusTool.js";
+import { jsonValueResult } from "./jsonValueResult.js";
 
 /** The runtime settings owner and the delivery whose limits it reports. */
 export interface AnalysisSettingsToolOptions {
@@ -219,7 +185,13 @@ export interface ProviderOperationToolOptions extends ProviderOperationOptions {
 /** Artifact resources a selected view may read, when the server owns them. */
 export interface AnalysisViewToolOptions {
   readonly resources?: ArtifactResourceScope | undefined;
+  /** The delivery's agent result budget seed, which sizes evidence-json pages. */
+  readonly agentBudgetSeed?: string | undefined;
 }
+
+const transientViewPageSchema = z.looseObject({
+  retain_page: z.literal(false),
+});
 
 const viewInputSourceSchema = z.looseObject({
   source: analysisViewSourceSchema,
@@ -236,12 +208,6 @@ const analysisViewOverflowSource = (input: unknown): JsonValue | undefined => {
     : undefined;
 };
 
-/** Deliver a workflow's typed output as the JSON value its contract declares. */
-const jsonValueResult = <Error>(
-  result: Result<unknown, Error>,
-): Result<JsonValue, Error> =>
-  result.ok ? ok(ownedJsonValueSchema.parse(result.value)) : result;
-
 type Bind<Service> = (
   service: Service,
   retention: AnalysisViewRetention,
@@ -253,214 +219,7 @@ type Bind<Service> = (
  * so a test exercises the same handler kind, admission and dependencies.
  */
 const SERVICE_TOOL_BINDINGS = {
-  byteEntropy: ((service) => ({
-    inspect_byte_entropy: {
-      admission: "sdk",
-      summary: (input, options) => service.inspect(input, options),
-    },
-  })) satisfies Bind<ByteEntropyService>,
-  peResources: ((service) => ({
-    inspect_pe_resources: {
-      admission: "application",
-      run: (input, options) => service.inspect(input, options),
-    },
-  })) satisfies Bind<PeResourcesService>,
-  nativeExports: ((service) => ({
-    inspect_native_exports: {
-      admission: "application",
-      summary: (input, options) => service.inspect(input, options),
-    },
-  })) satisfies Bind<NativeExportsService>,
-  devicetree: ((service) => ({
-    inspect_devicetree: {
-      admission: "application",
-      summary: (input, options) => service.inspect(input, options),
-    },
-  })) satisfies Bind<DevicetreeService>,
-  elfNotes: ((service) => ({
-    inspect_elf_notes: {
-      admission: "sdk",
-      run: (input, options) => service.inspect(input, options),
-    },
-  })) satisfies Bind<ElfNotesService>,
-  elfDebugLink: ((service) => ({
-    inspect_elf_debug_link: {
-      admission: "application",
-      run: (input, options) => service.inspect(input, options),
-    },
-  })) satisfies Bind<ElfDebugLinkService>,
-  nativeInitializers: ((service) => ({
-    inspect_native_initializers: {
-      admission: "sdk",
-      run: (input, options) => service.inspect(input, options),
-    },
-  })) satisfies Bind<NativeInitializersService>,
-  elfUnwindRanges: ((service) => ({
-    inspect_elf_unwind_ranges: {
-      admission: "sdk",
-      run: (input, options) => service.inspect(input, options),
-    },
-  })) satisfies Bind<ElfUnwindRangesService>,
-  appleIps: ((service) => ({
-    inspect_apple_ips: {
-      admission: "sdk",
-      run: (input, options) => service.inspect(input, options),
-    },
-  })) satisfies Bind<AppleIpsService>,
-  kernelModule: ((service) => ({
-    inspect_kernel_module: {
-      admission: "sdk",
-      run: (input, options) => service.inspect(input, options),
-    },
-  })) satisfies Bind<KernelModuleService>,
-  kernelBuildConfig: ((service) => ({
-    inspect_kernel_build_config: {
-      admission: "sdk",
-      run: (input, options) => service.inspect(input, options),
-    },
-  })) satisfies Bind<KernelBuildConfigService>,
-  peLoadConfig: ((service) => ({
-    inspect_pe_load_config: {
-      admission: "sdk",
-      run: (input, options) => service.inspect(input, options),
-    },
-  })) satisfies Bind<PeLoadConfigService>,
-  releaseExposure: ((service) => ({
-    audit_release_exposure: {
-      admission: "sdk",
-      run: (input, options) => service.inspect(input, options),
-    },
-  })) satisfies Bind<ReleaseExposureService>,
-  binaryHardening: ((service) => ({
-    inspect_binary_hardening: {
-      admission: "sdk",
-      run: (input, options) => service.inspect(input, options),
-    },
-  })) satisfies Bind<BinaryHardeningService>,
-  peCertificates: ((service) => ({
-    inspect_pe_certificates: {
-      admission: "sdk",
-      run: (input, options) => service.inspect(input, options),
-    },
-  })) satisfies Bind<PeCertificatesService>,
-  peImports: ((service) => ({
-    inspect_pe_imports: {
-      admission: "sdk",
-      run: (input, options) => service.inspect(input, options),
-    },
-  })) satisfies Bind<PeImportsService>,
-  windowsShortcut: ((service) => ({
-    inspect_windows_shortcut: {
-      admission: "sdk",
-      run: (input, options) => service.inspect(input, options),
-    },
-  })) satisfies Bind<WindowsShortcutService>,
-  recordedCrash: ((service) => ({
-    inspect_recorded_crash: {
-      admission: "application",
-      run: (input, options) => service.inspect(input, options),
-    },
-  })) satisfies Bind<RecordedCrashService>,
-  desktopApplication: ((service) => ({
-    inspect_desktop_application: {
-      admission: "application",
-      summary: (input, options) => service.inspect(input, options),
-    },
-  })) satisfies Bind<DesktopApplicationService>,
-  modelArtifact: ((service, retention) => ({
-    inspect_model_artifact: {
-      admission: "sdk",
-      run: (input, options) => service.inspect(input, options, retention),
-    },
-  })) satisfies Bind<ModelArtifactService>,
-  gpuCodeObjects: ((service, retention) => ({
-    inspect_gpu_code_objects: {
-      admission: "sdk",
-      run: (input, options) => service.inspect(input, options, retention),
-    },
-  })) satisfies Bind<GpuCodeObjectsService>,
-  evmInterface: ((service) => ({
-    inspect_evm_interface: {
-      admission: "application",
-      summary: (input, options) => service.inspect(input, options),
-    },
-  })) satisfies Bind<EvmInterfaceService>,
-  goBinary: ((service, retention) => ({
-    inspect_go_binary: {
-      admission: "application",
-      run: (input, options) => service.inspect(input, options, retention),
-    },
-  })) satisfies Bind<GoBinaryService>,
-  il2cppMetadata: ((service, retention) => ({
-    inspect_il2cpp_metadata: {
-      admission: "application",
-      run: (input, options) => service.inspect(input, options, retention),
-    },
-  })) satisfies Bind<Il2cppMetadataService>,
-  rustBinary: ((service, retention) => ({
-    inspect_rust_binary: {
-      admission: "application",
-      run: (input, options) => service.inspect(input, options, retention),
-    },
-  })) satisfies Bind<RustBinaryService>,
-  nugetNupkg: ((service) => ({
-    inspect_nuget_nupkg: {
-      admission: "application",
-      run: (input, options) => service.inspect(input, options),
-    },
-  })) satisfies Bind<NugetNupkgService>,
-  pythonPyc: ((service) => ({
-    inspect_python_pyc: {
-      admission: "application",
-      summary: (input, options) => service.inspect(input, options),
-    },
-  })) satisfies Bind<PythonPycService>,
-  erlangBeam: ((service) => ({
-    inspect_erlang_beam: {
-      admission: "application",
-      summary: (input, options) => service.inspect(input, options),
-    },
-  })) satisfies Bind<BeamService>,
-  v8CodeCache: ((service) => ({
-    inspect_v8_code_cache: {
-      admission: "sdk",
-      run: (input, options) => service.inspect(input, options),
-    },
-  })) satisfies Bind<V8CodeCacheService>,
-  wasmArtifact: ((service, retention) => ({
-    compare_wasm_interfaces: {
-      admission: "sdk",
-      run: async (rawInput, options) => {
-        const result = retainAnalysisResultSources(
-          "compare_wasm_interfaces",
-          retention.recordEvidence,
-          await compareWasmInterfaces(
-            rawInput,
-            options,
-            retention.evidenceById,
-          ),
-          { sourceOwner: "caller" },
-        );
-        return result.ok ? ok(result.value.evidence) : result;
-      },
-    },
-    inspect_wasm_artifact: {
-      admission: "application",
-      summary: (input, options) => service.inspect(input, options),
-    },
-  })) satisfies Bind<Pick<WasmArtifactService, "inspect">>,
-  apkSignature: ((service, retention) => ({
-    inspect_apk_signature: {
-      admission: "sdk",
-      run: (input, options) => service.inspect(input, options, retention),
-    },
-  })) satisfies Bind<Pick<ApkSignatureService, "inspect">>,
-  sqliteDatabase: ((service) => ({
-    inspect_sqlite_database: {
-      admission: "application",
-      run: (input, options) => service.inspect(input, options),
-    },
-  })) satisfies Bind<SqliteDatabaseService>,
+  ...OFFLINE_INSPECTION_TOOL_BINDINGS,
   packetCapture: ((service) => ({
     inspect_packet_capture: {
       admission: "application",
@@ -486,12 +245,19 @@ const SERVICE_TOOL_BINDINGS = {
       "inspect_firmware_regions",
       "extract_firmware",
     ])) satisfies Bind<FirmwareAnalysisService>,
-  uefiAnalysis: ((service) =>
-    contractServiceBindings(service, [
-      "inspect_uefi_firmware",
-      "extract_uefi_firmware",
-      "inspect_uefi_nvram",
-    ])) satisfies Bind<UefiAnalysisService>,
+  uefiAnalysis: ((service) => ({
+    ...contractServiceBindings(service, ["inspect_uefi_nvram"]),
+    inspect_uefi_firmware: {
+      admission: "application",
+      summary: (input, options) =>
+        service.execute("inspect_uefi_firmware", input, options),
+    },
+    extract_uefi_firmware: {
+      admission: "application",
+      summary: (input, options) =>
+        service.execute("extract_uefi_firmware", input, options),
+    },
+  })) satisfies Bind<UefiAnalysisService>,
   pcapAnalysis: ((service) => ({
     ...contractServiceBindings(service, ["inspect_pcap_client"]),
     inspect_pcap_capture: {
@@ -516,10 +282,19 @@ const SERVICE_TOOL_BINDINGS = {
     },
   })) satisfies Bind<FlutterBuildAnalysisService>,
   androidAnalysis: ((service, retention) => ({
-    ...contractServiceBindings(service, [
-      "search_android_classes",
-      "trace_android_references",
-    ]),
+    ...contractServiceBindings(service, ["search_android_classes"]),
+    trace_android_references: {
+      admission: "sdk",
+      run: (input, options) =>
+        executeRetainedSummaryOperation(
+          service,
+          "trace_android_references",
+          androidReferencesInspectionInputSchema,
+          input,
+          retention,
+          options,
+        ),
+    },
     inspect_android_package: {
       admission: "sdk",
       run: (input, options) =>
@@ -569,11 +344,21 @@ const SERVICE_TOOL_BINDINGS = {
         ),
     },
   })) satisfies Bind<AndroidAnalysisService>,
-  apktoolAnalysis: ((service) =>
-    contractServiceBindings(service, [
-      "inspect_apktool_client",
-      "decode_android_resources",
-    ])) satisfies Bind<ApktoolResourceAnalysisService>,
+  apktoolAnalysis: ((service, retention) => ({
+    ...contractServiceBindings(service, ["inspect_apktool_client"]),
+    decode_android_resources: {
+      admission: "sdk",
+      run: (input, options) =>
+        executeRetainedSummaryOperation(
+          service,
+          "decode_android_resources",
+          decodeAndroidResourcesRequestSchema,
+          input,
+          retention,
+          options,
+        ),
+    },
+  })) satisfies Bind<ApktoolResourceAnalysisService>,
   jebAnalysis: ((service) =>
     contractServiceBindings(service, [
       "inspect_jeb_client",
@@ -630,21 +415,20 @@ const SERVICE_TOOL_BINDINGS = {
         // issue paths as plain text.
         admission: "application",
         run: async (rawInput, options) => {
-          const parsed = contract.inputSchema.safeParse(rawInput);
-          if (!parsed.success)
+          const parsed = parseAnalysisInput(
+            contract.name,
+            rawInput,
+            contract.inputSchema,
+          );
+          if (!parsed.ok)
             return err(
               redactExplicitFailure(
-                analysisInputErrorFromIssues(
-                  contract.name,
-                  parsed.error.issues,
-                  rawInput,
-                  { cause: parsed.error },
-                ),
+                parsed.error,
                 captureSensitiveValues(rawInput),
               ),
             );
-          const { detail, ...input } = parsed.data;
-          const parameters = { detail };
+          const { detail, ...input } = parsed.value;
+          const parameters = detail === undefined ? {} : { detail };
           const ready = delivery.preflight(parameters);
           if (!ready.ok) return ready;
           const inspected = await service.inspect(input, options);
@@ -658,18 +442,21 @@ const SERVICE_TOOL_BINDINGS = {
   webRuntime: ((service) => ({
     observe_web_execution: {
       admission: "sdk",
-      run: (input, options) => service.observe(input, options),
+      summary: (input, options) => service.observe(input, options),
     },
     inspect_web_event_listeners: {
       admission: "sdk",
       run: (input, options) => service.inspect(input, options),
     },
   })) satisfies Bind<WebRuntimeService>,
-  webScripts: ((resources) => ({
+  webScripts: ((resources, retention) => ({
     export_web_scripts: {
       admission: "sdk",
-      run: (input, options) =>
-        exportWebScriptsValidated(input, resources, options),
+      run: (rawInput, options) =>
+        exportWebScripts(rawInput, resources, options, {
+          lookup: retention.evidenceById,
+          recordEvidence: retention.recordEvidence,
+        }),
     },
   })) satisfies Bind<ArtifactResourceScope>,
   javascriptRecovery: ((service) => ({
@@ -678,24 +465,6 @@ const SERVICE_TOOL_BINDINGS = {
       run: (input, options) => service.recover(input, options),
     },
   })) satisfies Bind<JavaScriptRecoveryService>,
-  mavenGradleMetadata: ((service) => ({
-    inspect_maven_gradle_metadata: {
-      admission: "application",
-      run: (input, options) => service.inspect(input, options),
-    },
-  })) satisfies Bind<MavenGradleMetadataService>,
-  dwarfUnits: ((service) => ({
-    inspect_dwarf_units: {
-      admission: "application",
-      run: (input, options) => service.inspect(input, options),
-    },
-  })) satisfies Bind<DwarfUnitsService>,
-  elfDependencies: ((service) => ({
-    inspect_elf_dependencies: {
-      admission: "application",
-      summary: (input, options) => service.inspect(input, options),
-    },
-  })) satisfies Bind<ElfDependenciesService>,
   guidance: ((resources) => ({
     search_guidance: {
       admission: "application",
@@ -716,13 +485,17 @@ const SERVICE_TOOL_BINDINGS = {
   analysisSettings: (({ settings, delivery }) => ({
     inspect_analysis_settings: {
       admission: "sdk",
-      value: async (input) =>
-        jsonValueResult(
-          ok({
-            ...settings.inspect(input),
-            constraints: analysisSettingsConstraints(delivery),
-          }),
-        ),
+      value: async (input) => {
+        const inspected = settings.inspect(input);
+        return jsonValueResult(
+          inspected.ok
+            ? ok({
+                ...inspected.value,
+                constraints: analysisSettingsConstraints(delivery),
+              })
+            : inspected,
+        );
+      },
     },
     update_analysis_settings: {
       admission: "application",
@@ -731,14 +504,17 @@ const SERVICE_TOOL_BINDINGS = {
   })) satisfies Bind<AnalysisSettingsToolOptions>,
   // A selected view of other Evidence; its overflow recovery can name the
   // same retained source again.
-  analysisView: (({ resources }, retention) => ({
+  analysisView: (({ resources, agentBudgetSeed }, retention) => ({
     inspect_analysis_view: {
       admission: "application",
       viewSource: analysisViewOverflowSource,
+      retainResult: (input) =>
+        !transientViewPageSchema.safeParse(input).success,
       run: (input, { signal }) =>
         inspectAnalysisView(input, retention.evidenceById, {
           ...(signal === undefined ? {} : { signal }),
           ...(resources === undefined ? {} : { resources }),
+          agentBudgetSeed,
         }),
     },
   })) satisfies Bind<AnalysisViewToolOptions>,
@@ -875,9 +651,18 @@ const SERVICE_TOOL_BINDINGS = {
         const context = inspected.value;
         // An oversized context drops its largest Evidence facets first.
         return ok(
-          new ReducibleValue(context, (failure, budgetBytes) =>
-            omitContextEvidenceForDelivery(context, failure, budgetBytes),
-          ),
+          new DeclaredValue(context, {
+            alternatives: (failure, budgetBytes) =>
+              omitContextEvidenceForDelivery(context, failure, budgetBytes),
+            overflow: {
+              kind: "retained",
+              next: {
+                operation: "get_evidence_bundle",
+                guidance:
+                  "Call get_evidence_bundle with detail summary to discover retained facet observations, then export_evidence_bundle to inspect complete records. Some facets may not have been retained; a new analysis can differ.",
+              },
+            },
+          }),
         );
       },
     },
@@ -913,13 +698,11 @@ const SERVICE_TOOL_BINDINGS = {
             await reportOperationEnd(progress, "close_binary", closed.ok);
             return closed;
           }
-          const closing = close(
-            () =>
-              session.closeWithSnapshot(snapshotPath, input.overwrite, {
-                progress,
-                cleanupRetry: CLOSE_RETRY,
-              }),
-            (receipt) => receipt,
+          const closing = close(() =>
+            session.closeWithSnapshot(snapshotPath, input.overwrite, {
+              progress,
+              cleanupRetry: CLOSE_RETRY,
+            }),
           );
           await reportOperationStart(
             progress,
@@ -997,18 +780,14 @@ const SERVICE_TOOL_BINDINGS = {
       inspect_binary_layout: {
         admission: "application",
         run: async (rawInput, options) => {
-          const parsed = contract.inputSchema.safeParse(rawInput);
-          if (!parsed.success)
-            return err(
-              analysisInputErrorFromIssues(
-                contract.name,
-                parsed.error.issues,
-                rawInput,
-                { cause: parsed.error },
-              ),
-            );
-          const { detail, ...input } = parsed.data;
-          const parameters = { detail };
+          const parsed = parseAnalysisInput(
+            contract.name,
+            rawInput,
+            contract.inputSchema,
+          );
+          if (!parsed.ok) return parsed;
+          const { detail, ...input } = parsed.value;
+          const parameters = detail === undefined ? {} : { detail };
           const ready = delivery.preflight(parameters);
           if (!ready.ok) return ready;
           const inspected = await service.inspect(input, options);

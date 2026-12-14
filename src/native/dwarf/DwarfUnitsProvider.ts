@@ -1,34 +1,23 @@
 import {
-  projectArtifactCloseFailure,
-  projectOwnedArtifactIdentityFailure,
-  projectSelectedArtifactFileFailure,
-  projectStableArtifactFailure,
-  stableArtifactInputFailure,
-  ArtifactReaderFailure,
+  closeArtifactScope,
   withStableArtifactHandle,
   yieldArtifactRead,
-  artifactFilePrimaryFacts,
-  type ArtifactFilePrimaryFacts,
   ArtifactResourceScope,
 } from "../../resources/index.js";
-import {
-  parseFailureAnalysisError,
-  parseLimitConstraint,
-} from "../../domain/parseFailureAnalysisError.js";
-import { ArtifactOperationError } from "../../domain/artifactOperationError.js";
-import { AnalysisError } from "../../domain/analysisErrorBase.js";
+import { parseLimitConstraint } from "../../domain/parseFailureAnalysisError.js";
 import {
   projectZstandardFrameAllowance,
   ZstandardFrameAllowanceError,
 } from "../../domain/compression/zstandardFrameAllowance.js";
 import { decodeLimit } from "../../domain/parseFailure.js";
+import { projectOfflineArtifactFailure } from "../../providers/classifyProviderFailure.js";
 import { fixedAllowanceOptions } from "../../domain/fixedAllowanceRemediation.js";
 import { DWARF_UNITS_PROVIDER } from "../../domain/investigationProviders.js";
 import {
-  DWARF_DECOMPRESSED_SECTION_ALLOWANCE,
+  dwarfDecompressedLimit,
   dwarfUnitsSchema,
-  MAX_INSPECT_DWARF_UNITS_FILE_BYTES,
   type DwarfUnitsReport,
+  dwarfUnitsFileLimit,
   type InspectDwarfUnitsInput,
 } from "../../domain/native/dwarfUnits.js";
 import { err, ok } from "../../domain/result.js";
@@ -36,9 +25,11 @@ import {
   binaryResourceCeiling,
   BinaryResourceFailure,
 } from "../../domain/binaryContainer.js";
+import { nativeStructureConstraint } from "../../domain/native/nativeStructureBudget.js";
 import { requireSelectedNativeImageFromReader } from "../../domain/apple/machoSliceSelection.js";
 import { parseDwarfCompileUnits } from "./DwarfUnitParser.js";
 import {
+  DWARF_RETAINED_SECTIONS_LIMIT,
   DwarfSectionAllowanceFailure,
   locateDwarfSectionsFromHandle,
   type DebugInfoAvailability,
@@ -64,16 +55,8 @@ export class DwarfUnitsProvider {
   readonly identity = DWARF_UNITS_PROVIDER;
   readonly #resources = new ArtifactResourceScope();
 
-  async close(): Promise<void> {
-    try {
-      await this.#resources.close();
-    } catch (cause: unknown) {
-      throw projectArtifactCloseFailure(
-        cause,
-        DWARF_UNITS_PROVIDER.id,
-        OPERATION,
-      );
-    }
+  close(): Promise<void> {
+    return closeArtifactScope(this.#resources, DWARF_UNITS_PROVIDER, OPERATION);
   }
 
   async inspect(
@@ -102,19 +85,16 @@ export class DwarfUnitsProvider {
             const selected = await requireSelectedNativeImageFromReader(
               OPERATION,
               input.path,
-              {
-                size: handle.size,
-                prefix: handle.prefix,
-                readRange: (offset, length) => handle.readRange(offset, length),
-              },
+              handle,
               input.architecture,
             );
             const located = await locateDwarfSectionsFromHandle(
               selected.source,
-              undefined,
+              input.max_decompressed_bytes,
               async () => {
                 await yieldArtifactRead(options?.signal);
               },
+              input.max_structure_bytes,
             );
             return dwarfUnitsSchema.parse(
               buildReport(
@@ -195,7 +175,14 @@ const buildReport = (
     omissions: located.omissions,
     units: walked.units,
     total_units: walked.total_units,
-    page: { offset: input.offset, limit: input.limit },
+    page: {
+      offset: input.offset,
+      limit: input.limit,
+      next_offset:
+        input.offset + walked.units.length < walked.total_units
+          ? input.offset + walked.units.length
+          : null,
+    },
     coverage,
     limitations: limitationsFor(located, coverage, absence),
   };
@@ -205,9 +192,7 @@ const buildReport = (
  * Why this file holds no file-backed .debug_info, or null when it declares
  * one. A declared section whose bytes went undecoded is unknown, never absent.
  */
-const debugInfoAbsence = (
-  availability: DebugInfoAvailability,
-): string | null =>
+const debugInfoAbsence = (availability: DebugInfoAvailability): string | null =>
   availability.state === "no_contents"
     ? NO_FILE_BACKED_DEBUG_INFO
     : availability.state === "absent"
@@ -264,103 +249,62 @@ const limitationsFor = (
   return limitations;
 };
 
-const inputBudgetRemediation = (input: InspectDwarfUnitsInput): string =>
-  input.max_file_bytes >= MAX_INSPECT_DWARF_UNITS_FILE_BYTES
-    ? `The image exceeds the ${String(MAX_INSPECT_DWARF_UNITS_FILE_BYTES)}-byte input ceiling this operation accepts; select a smaller artifact.`
-    : `Raise max_file_bytes above ${String(input.max_file_bytes)} bytes or select a smaller artifact; the limit is the caller-selected input read budget.`;
-
-const dwarfUnitsFailurePrimary = (
-  facts: ArtifactFilePrimaryFacts,
-  input: InspectDwarfUnitsInput,
-) => {
-  const { cause, origin } = facts;
-  if (cause instanceof ZstandardFrameAllowanceError)
-    return projectZstandardFrameAllowance(OPERATION, cause);
-  if (origin === "owned-or-classified" && cause instanceof AnalysisError)
-    return cause;
-  if (cause instanceof DwarfSectionAllowanceFailure)
-    return parseLimitConstraint(
-      OPERATION,
-      "memory",
-      cause,
-      fixedAllowanceOptions(DWARF_DECOMPRESSED_SECTION_ALLOWANCE, "parser", {
-        limit: cause.failure.limit.maximum,
-        unit: "bytes",
-      }),
-    );
-  if (cause instanceof BinaryResourceFailure)
-    return parseLimitConstraint(
-      OPERATION,
-      "memory",
-      cause,
-      fixedAllowanceOptions(
-        "The native structural decoding allowance",
-        "parser",
-        binaryResourceCeiling(cause),
-      ),
-    );
-  const formatFailure = parseFailureAnalysisError(OPERATION, input.path, cause);
-  if (formatFailure !== undefined) return formatFailure;
-  const identityFailure = projectOwnedArtifactIdentityFailure(
-    facts,
-    OPERATION,
-    input.path,
-  );
-  if (identityFailure !== undefined) return identityFailure;
-  if (
-    origin === "owned-or-classified" &&
-    cause instanceof ArtifactReaderFailure
-  ) {
-    if (cause.reason === "limit")
-      return parseLimitConstraint(
-        OPERATION,
-        "file-size",
-        decodeLimit(
-          "dwarf",
-          cause.message,
-          { name: "max_file_bytes", maximum: input.max_file_bytes },
-          { cause },
-        ),
-        { retryable: false, remediationAction: inputBudgetRemediation(input) },
-      );
-    if (cause.reason === "path" || cause.reason === "format")
-      return stableArtifactInputFailure(cause, OPERATION);
-  }
-  const fileFailure = projectSelectedArtifactFileFailure(
-    cause,
-    OPERATION,
-    input.path,
-    "ELF, Mach-O or PE image",
-  );
-  if (fileFailure !== undefined) return fileFailure;
-  return new ArtifactOperationError(
-    OPERATION,
-    origin === "owned-or-classified" && cause instanceof ArtifactReaderFailure
-      ? cause.reason
-      : "io",
-    undefined,
-    cause instanceof Error
-      ? cause.message
-      : "DWARF compile-unit inspection failed.",
-    { cause },
-  );
-};
-
 const dwarfUnitsFailure = (
   cause: unknown,
   input: InspectDwarfUnitsInput,
   snapshot: { readonly sha256: string; readonly bytes: number } | undefined,
 ) => {
-  const primary = dwarfUnitsFailurePrimary(
-    artifactFilePrimaryFacts(cause),
-    input,
-  );
-  return projectStableArtifactFailure(
+  return projectOfflineArtifactFailure(
     cause,
-    primary,
-    input.path,
-    DWARF_UNITS_PROVIDER.id,
-    OPERATION,
+    {
+      providerId: DWARF_UNITS_PROVIDER.id,
+      operation: OPERATION,
+      path: input.path,
+      description: "ELF, Mach-O or PE image",
+      fallbackMessage: "DWARF compile-unit inspection failed.",
+      recognise: (failure) => {
+        if (failure instanceof ZstandardFrameAllowanceError)
+          return projectZstandardFrameAllowance(OPERATION, failure);
+        if (failure instanceof DwarfSectionAllowanceFailure)
+          // Sections decompress in turn, so the need is known only so far.
+          return parseLimitConstraint(OPERATION, "memory", failure, {
+            retryable: false,
+            limit: dwarfDecompressedLimit(failure.failure.limit.maximum),
+          });
+        const structure = nativeStructureConstraint(OPERATION, failure);
+        if (structure !== undefined) return structure;
+        if (
+          failure instanceof BinaryResourceFailure &&
+          failure.failure.limit.name === DWARF_RETAINED_SECTIONS_LIMIT
+        )
+          return parseLimitConstraint(
+            OPERATION,
+            "memory",
+            failure,
+            fixedAllowanceOptions(
+              "The retained DWARF section bound",
+              "parser",
+              binaryResourceCeiling(failure),
+            ),
+          );
+        return undefined;
+      },
+      fileSize: (failure) =>
+        parseLimitConstraint(
+          OPERATION,
+          "file-size",
+          decodeLimit(
+            "dwarf",
+            failure.message,
+            { name: "max_file_bytes", maximum: input.max_file_bytes },
+            { cause: failure },
+          ),
+          {
+            retryable: false,
+            limit: dwarfUnitsFileLimit(input.max_file_bytes),
+          },
+        ),
+    },
     snapshot,
   );
 };
