@@ -1,4 +1,7 @@
-import type { EvidenceInspectionRecords } from "../../domain/evidenceRecordSummary.js";
+import type {
+  EvidenceInspectionRecords,
+  EvidenceMembershipSnapshot,
+} from "../../domain/evidenceRecordSummary.js";
 import { bindSnapshotReplayExecution } from "./SessionEvidenceReuse.js";
 import type { AnalysisProfileCommitment } from "../../domain/analysisProfile.js";
 import { analysisProfilesEqual } from "../../domain/analysisProfile.js";
@@ -47,6 +50,7 @@ import { overwriteExceptOpenTarget } from "./openTargetOverwrite.js";
 import {
   ArtifactResourceScope,
   ArtifactReaderFailure,
+  type TextWriteCancellation,
 } from "../../resources/index.js";
 import { bindRegularFileCleanup } from "../../process/RegularFileRead.js";
 import {
@@ -174,12 +178,20 @@ export abstract class BinarySessionRecords {
     return this.#records.evidenceInspectionRecords(operation);
   }
 
+  captureEvidenceMembership(): EvidenceMembershipSnapshot {
+    return this.#records.captureEvidenceMembership();
+  }
+
   ownsEvidenceMembership(records: readonly Evidence[]): boolean {
     return this.#records.evidenceInspectionRecords().records === records;
   }
 
   immutableEvidenceBundle(): EvidenceBundle {
     return this.#records.immutableEvidenceBundle();
+  }
+
+  snapshotEvidenceBundle(operation: string, signal?: AbortSignal) {
+    return this.#records.snapshotEvidenceBundle(operation, signal);
   }
 
   readAnalysisSnapshot(path: string, signal?: AbortSignal) {
@@ -190,6 +202,7 @@ export abstract class BinarySessionRecords {
     snapshot: AnalysisSnapshot,
     path: string,
     overwrite: boolean,
+    cancellation?: TextWriteCancellation,
   ): Promise<
     Result<{ readonly path: string; readonly bytes: number }, AnalysisError>
   > {
@@ -201,7 +214,7 @@ export abstract class BinarySessionRecords {
         this.activeAnalysisBinding()?.target,
       ),
       this.fileResources,
-      { operation: "close_binary" },
+      { recovery: { operation: "close_binary" }, cancellation },
     );
   }
 
@@ -563,8 +576,18 @@ export abstract class BinarySessionRecords {
     return this.#records.listUnknownsPage(query);
   }
 
-  listUnresolvedUnknownIds(prefix: string): string[] {
-    return this.#records.listUnresolvedUnknownIds(prefix);
+  listUnknownsPageForRequest(
+    query: UnknownQuery,
+    signal: AbortSignal,
+  ): Promise<Result<UnknownPage, AnalysisError>> {
+    return this.#records.listUnknownsPageForRequest(query, signal);
+  }
+
+  listUnresolvedUnknownIds(
+    prefix: string,
+    signal?: AbortSignal,
+  ): Promise<string[]> {
+    return this.#records.listUnresolvedUnknownIds(prefix, signal);
   }
 
   verifyUnknownResolution(unknownId: string): Result<

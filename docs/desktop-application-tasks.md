@@ -1,21 +1,23 @@
 # Desktop application tasks
 
-A [desktop application export](desktop-application-export.md) can carry one
-task: a prompt for a computer-use agent and checks that grade what the agent
-left in the application's files. An agent, not REA, writes the prompt and the
-checks from the change the capture recorded. For file checks, REA validates
-the task against the capture and keeps it only when its checks fail on the
-seed and all pass on the captured end state. The checks are declarative;
-optional [readers](#readers) run commands to interpret files, and
-[screen judges](#screen-judges) use a model when no file shows the change.
+A [desktop application export](desktop-application-export.md) can carry
+several tasks. Each task has a prompt and checks for the result the agent
+leaves in the app's files. Write the prompt and checks from the captured
+change. For a file-based task, every check must pass at its selected end
+checkpoint, and at least one must fail conclusively on the seed.
+
+Optional [readers](#readers) run commands to interpret files.
+[Screen judges](#screen-judges) can grade changes that leave no file evidence.
 The exported verifier uses the same checks and reader runner as REA.
 
 ```sh
 rea describe-desktop-application-task ./mousepad-capture --format json > draft.json
-# edit the draft's task into task.json: a name, the user's request, the checks
+# Edit normalized_result.task from draft.json and save it as task.json.
 rea export-desktop-application ./mousepad-capture ./mousepad-bundle --task task.json
 agent-env run ./mousepad-bundle --task add-milk --agent claude-code
 ```
+
+Configure a [model endpoint](#solve-rate) before running a solving agent.
 
 ## Describe the change
 
@@ -95,9 +97,17 @@ operation `describe_desktop_application_task` and predicate type
   role `document`, or of the app's own state files when no document changed,
   excluding locks the export leaves out of the seed. App state files ending
   in `.log` remain eligible for checks.
+  When a file remains after an edit and all its suggested checks would
+  pass if it were missing, the draft adds `file_present`. For example,
+  removing a line from a list requires keeping the list itself.
   A text file gains `lines_present` for its new lines and `lines_absent` for
   lines it lost (when either is at most ten), and `line_count` for each line
-  holding a letter whose count changed; a new line holding an XML attribute
+  holding a letter whose count changed. If a new line containing a letter
+  appears more than once, a complete pair of views lets the draft suggest
+  its exact count. For example, two identical expenses in a CSV file must
+  both be present. When the ten-check limit leaves too little room for
+  individual counts, the remaining lines share a presence check.
+  A new line holding an XML attribute
   REA recognizes as generated, such as a named epoch time or `ID_329023692`, gets a
   `line_count` of the lines `contains` its text up to that value, as
   `<node TEXT="Water filter" ID="`, at the end's number, where both views
@@ -134,7 +144,15 @@ operation `describe_desktop_application_task` and predicate type
   records share a `type`, `kind`, `format` or `category` field, as `/nodes`
   matching `[format=BOOK]`, and a count guard of the innermost array an edit
   went through, as for XML; SQLite tables gain rows added,
-  changed and removed, by primary key, and their new row count. An XML file,
+  changed and removed, plus their new row count. A primary key identifies
+  a row only when all its columns are non-null. For example, a SQLite
+  table `items(id TEXT PRIMARY KEY, body TEXT NOT NULL)` can contain both
+  `(NULL, 'alpha')` and `(NULL, 'beta')`. Replacing `alpha` with `gamma`
+  produces a removal and an addition. The draft can suggest `row_absent`
+  with `where: {"id":null,"body":"alpha"}` and `row_present` with
+  `where: {"id":null,"body":"gamma"}`. Keep the body in both checks because
+  the surviving `beta` row would match `{"id":null}` in either checkpoint.
+  An XML file,
   and the JSON, key file and XML views of a zip archive's entries, gain checks
   by [selectors](#pointers-and-selectors) and never through an element by
   position: in XML, first [`text_equals`](#whole-text) for each element whose
@@ -325,8 +343,10 @@ operation `describe_desktop_application_task` and predicate type
     for an element in mixed content, or for noise.
   - A decimal written as text, such as `146.83`, is suggested as a number
     with `tolerance: 0.001`, unless the seed's value, read as the evaluator
-    reads a number (`10` and `1e1` included), is that close too. A
-    `value_equals` that would pass on the seed's value is not suggested.
+    reads a number (`10` and `1e1` included), is that close too. The draft
+    keeps the original text when floating-point spacing may exceed the
+    tolerance, so `100000000000000.01` stays distinct from `100000000000000.02`.
+    A `value_equals` that would pass on the seed's value is not suggested.
   - An element placed by its own position, holding numeric `x` and `y` as a
     like sibling does, as Xournal++ places each `<text>` note on a layer, is
     an item of its own, never a run of the others' text: one added whole
@@ -549,6 +569,9 @@ The rules both evaluators follow:
   every check but `file_present` and `file_absent`. Line checks need a text
   view, row checks a SQLite view and text checks an XML view, in a file or an
   archive entry; another format fails.
+- Pointer checks fail if the file is read as plain text. For example, if an
+  incomplete save leaves a JSON file readable only as text, `value_absent`
+  cannot establish that a key was removed.
 - Equality is JSON equality: numbers by value, never a boolean for a number,
   objects by their keys whatever their order, arrays in order.
 - Pointers follow RFC 6901 (`~1` for `/`, `~0` for `~`) and must start with
@@ -888,7 +911,8 @@ that may hold only part of the array.
 `rea export-desktop-application <capture> <directory> --task <task.json>`
 evaluates file checks on the capture's state view: on each file as it was at
 the seed checkpoint, which is the seed, as the bundle ships it with the
-capture host's name and user removed, and at the end checkpoint, the
+[supported capture identity rewrites](desktop-application-export.md#host-name-and-user)
+applied. At the end checkpoint, the
 captured end state. Those are the capture's first and last checkpoints unless
 `--seed-checkpoint` and `--end-checkpoint` name others.
 It refuses a task whose every check passes on the seed, and a check that fails

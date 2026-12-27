@@ -23,6 +23,7 @@ import {
 } from "./canonicalOrdering.js";
 import { comparisonSourceEvidenceSides } from "./comparisonSourceEvidence.js";
 import { readComparisonResult } from "./comparisonEvidenceResult.js";
+import { isNormalizedViewDimension } from "./functionComparisonSchemas.js";
 import type { Evidence } from "./evidence.js";
 import { hasComparisonEvidenceIdentity } from "./comparisonEvidenceIdentity.js";
 import { readEvidenceBundle } from "./evidenceBundle.js";
@@ -103,10 +104,10 @@ type ArtifactReplay = Pick<
   "status" | "left_manifest_id" | "right_manifest_id"
 >;
 
-export const verifyReconstruction = (
+export function* verifyReconstructionSteps(
   specificationInput: unknown,
   bundleInput: unknown,
-): ReconstructionVerificationResult => {
+): Generator<void, ReconstructionVerificationResult> {
   const parsedSpecification =
     reconstructionSpecificationSchema.safeParse(specificationInput);
   if (!parsedSpecification.success)
@@ -133,7 +134,8 @@ export const verifyReconstruction = (
     replayBlockers: new Map(),
   };
   const visualSelectors = new Set<string>();
-  const results = specification.claims.map((claim, index) => {
+  const results: ClaimResult[] = [];
+  for (const [index, claim] of specification.claims.entries()) {
     const result = evaluateClaim(
       claim,
       index,
@@ -154,8 +156,9 @@ export const verifyReconstruction = (
         );
       visualSelectors.add(selector);
     }
-    return result;
-  });
+    results.push(result);
+    yield;
+  }
   sortByStringKey(results, "claim_id");
   const summary = summarizeReconstructionClaims(results);
   const probes = reconstructionProbes(results, heads);
@@ -183,7 +186,7 @@ export const verifyReconstruction = (
     ],
   };
   return reconstructionVerificationResultSchema.parse(output);
-};
+}
 
 const evaluateClaim = (
   claim: Claim,
@@ -205,7 +208,7 @@ const evaluateClaim = (
       ? assessScreenshotComparison(claim, comparison, screenshots)
       : {
           sides: comparisonSourceEvidenceSides(comparison),
-          observation: comparisonObservation(claim, comparison),
+          observation: comparisonObservation(claim, comparison, claimIndex),
           visualBlockers: [],
         };
   const allSourceIds = uniqueSorted([...sides.left, ...sides.right]);
@@ -700,6 +703,7 @@ interface ComparisonObservation {
 const comparisonObservation = (
   claim: Exclude<Claim, { kind: "visual" }>,
   evidence: Evidence,
+  claimIndex: number,
 ): ComparisonObservation => {
   if (claim.kind === "behavioral") {
     const parsed = readComparisonResult(evidence, "compare_process_captures");
@@ -743,6 +747,17 @@ const comparisonObservation = (
                 dimension.status === "changed",
             )),
       };
+    if (isNormalizedViewDimension(claim.dimension)) {
+      const view = result.normalized_views?.views.find(
+        (item) => item.dimension === claim.dimension,
+      );
+      if (view === undefined)
+        throw claimDimensionInputError(
+          claimIndex,
+          "Function comparison normalized view was not requested; rerun compare_functions with include_normalized_views",
+        );
+      return { status: view.status, limitations: view.limitations };
+    }
     const dimension = result.dimensions.find(
       (item) => item.dimension === claim.dimension,
     );
@@ -762,6 +777,15 @@ const claimComparisonInputError = (claimIndex: number, message: string) =>
   new AnalysisInputError("verify_reconstruction", { userMessage: message }, [
     {
       path: ["claims", claimIndex, "comparison_evidence_id"],
+      reason: "invalid_value",
+      message,
+    },
+  ]);
+
+const claimDimensionInputError = (claimIndex: number, message: string) =>
+  new AnalysisInputError("verify_reconstruction", { userMessage: message }, [
+    {
+      path: ["claims", claimIndex, "dimension"],
       reason: "invalid_value",
       message,
     },
