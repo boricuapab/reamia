@@ -1274,9 +1274,26 @@ it("keeps formatter, build and provider inputs for each test group", async () =>
   expect(selection("test-shard-broad", x64Inputs)).toBe(x64);
   const sourceOnly = selection("test-source");
   expect(selection("test-source", { sources: "" })).toBe(all);
-  const releaseInputs = ["CHANGELOG.md", "assets/rea-plugin.png"];
+  const allocationReport =
+    "docs/verification/analysis-efficiency/mcp-integer-allocation.json";
+  const sourcePublications = [
+    "CHANGELOG.md",
+    "assets/rea-plugin.png",
+    ".cursor-plugin/plugin.json",
+    allocationReport,
+  ];
+  const sharedDocs = [
+    "docs/readme/README_zh.md",
+    "docs/getting-started/installation.md",
+    "docs/getting-started/portable-windows.md",
+    "docs/providers/raw-binary.md",
+    "docs/reference/mcp-contracts.md",
+  ];
+  const development = "docs/development/testing.md";
+  const notices = "licenses/npm-dependencies.txt";
   const sourceInputs = [
-    ...releaseInputs,
+    ...sourcePublications,
+    ...sharedDocs,
     ...portableInputs,
     "src/application/Update.test.ts",
     "tests/evaluation/providerLifecycleCoverage.test.ts",
@@ -1294,6 +1311,8 @@ it("keeps formatter, build and provider inputs for each test group", async () =>
       sourceOnly,
       [
         ...sourceInputs,
+        notices,
+        development,
         toolSummary,
         ...siteInputs,
         "tests/acceptance/unrelated.test.ts",
@@ -1369,11 +1388,7 @@ it("keeps formatter, build and provider inputs for each test group", async () =>
   ];
   const publicationInputs = [
     ...portableInputs,
-    ".cursor-plugin/plugin.json",
-    "licenses/npm-dependencies.txt",
     "docs/releases/notes.md",
-    "docs/getting-started/installation.md",
-    "docs/getting-started/portable-windows.md",
     ...sharedSiteInputs,
   ];
   const otherTests = [
@@ -1402,8 +1417,14 @@ it("keeps formatter, build and provider inputs for each test group", async () =>
     "website/public/assets/hero/paper-boat.mp4",
     "website/public/contributors/avatars.png",
   ];
-  const allTests = [...releaseInputs, ...sourceTests, ...otherTests];
-  const complete = [...publicationInputs, ...allTests];
+  const builtInputs = [
+    ...publicationInputs,
+    ...sharedDocs,
+    development,
+    notices,
+    ...otherTests,
+  ];
+  const complete = [...builtInputs, ...sourcePublications, ...sourceTests];
   const staticInputs = [...siteInputs, toolSummary, ...complete];
   for (const [paths, suites] of [
     [selection("static", x64Inputs), [contributions, ...staticInputs]],
@@ -1412,13 +1433,14 @@ it("keeps formatter, build and provider inputs for each test group", async () =>
       [
         ...siteRuntimeInputs,
         ...sharedSiteInputs,
+        allocationReport,
         ...sourceTests,
         ...otherTests,
       ],
     ],
     [buildRules, [toolSummary, ...sourceTests, ...otherTests]],
     [all, complete],
-    [built, [...publicationInputs, ...otherTests]],
+    [built, builtInputs],
     [x64, publicationInputs],
   ] as const) {
     const root = await createTestTempDirectory("rea-portable-checkout-");
@@ -2097,6 +2119,8 @@ it("keeps producer and readiness inputs while package verification gets every tr
   const inputs = [
     ...(await trackedWorkflowFiles(
       "patches",
+      "scripts/fixtures/managed",
+      "scripts/verify/managed",
       "bridge",
       "tests/support/analysis-efficiency",
       "tests/conformance",
@@ -2109,7 +2133,10 @@ it("keeps producer and readiness inputs while package verification gets every tr
     ".nvmrc",
     "package.json",
     "package-lock.json",
+    "scripts/ci/portable-build-cache.mjs",
+    "scripts/ci/static-task-context.mjs",
     "scripts/generate-completion-ledger.mjs",
+    "scripts/lib/conformance-fixtures.mjs",
     "scripts/prepare.mjs",
     "scripts/run-python-tests.py",
     "scripts/verify-reconstruction-readiness.mjs",
@@ -2120,6 +2147,10 @@ it("keeps producer and readiness inputs while package verification gets every tr
   const selected = await sparseCheckoutFiles(root, rules, [
     ...inputs,
     ...unusedPublicationInputs,
+    "scripts/ci/plan.mjs",
+    "scripts/fixtures/browser-network-site.mjs",
+    "scripts/verify/clients/workspace.mjs",
+    "src/domain/desktop/zipArchive.fixture.ts",
     "docs/releases/notes.json",
     "tests/fixtures/temporaryDirectory.ts",
     "tests/support/cli/cliCommandSession.ts",
