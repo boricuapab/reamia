@@ -4,10 +4,8 @@ import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createTestTempDirectory } from "../../fixtures/temporaryDirectory.js";
 import { advertisedMcpToolSchemas } from "../../fixtures/advertisedMcpTool.js";
-import {
-  createDeferred,
-  createTestBinarySession,
-} from "../../fixtures/binarySession.js";
+import { createTestBinarySession } from "../../fixtures/binarySession.js";
+import { createDeferred } from "../../fixtures/deferred.js";
 import { parseMcpToolError } from "../../fixtures/mcpToolError.js";
 import { analysisParameterLimitSchema } from "../../../src/domain/analysisSettingDefinitions.js";
 import { toolContract } from "../../../src/contracts/toolContracts.js";
@@ -421,6 +419,24 @@ it("lists strings of an unrecognized file with exact offsets and read-only effec
       length: 5,
       value: "ion 2",
       window_edge: "both",
+    },
+  ]);
+  const terminated = await client.callTool({
+    name: "inspect_file_strings",
+    arguments: { path, offset: 30, length: 17, encodings: ["utf-16le"] },
+  });
+  expect(
+    fileStringsSchema.parse(
+      parseEvidence(terminated.structuredContent).normalized_result,
+    ).strings,
+  ).toEqual([
+    {
+      offset: 30,
+      byte_length: 16,
+      encoding: "utf-16le",
+      length: 8,
+      value: "Resource",
+      window_edge: "start",
     },
   ]);
   const beyond = await client.callTool({
